@@ -1,0 +1,64 @@
+"""stt: speech-to-text library and command-line tool on whisper.cpp."""
+
+module(
+    name = "stt",
+    version = "0.1.0",
+)
+
+# apple_support must come before rules_cc so its Xcode-aware C++ toolchain is selected
+# on macOS. Xcode 27 records SDKSettings.json in every depfile; the generic Unix
+# toolchain from rules_cc rejects that absolute path.
+bazel_dep(name = "apple_support", version = "2.14.0")
+bazel_dep(name = "rules_cc", version = "0.2.30")
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.1")
+bazel_dep(name = "googletest", version = "1.17.0.bcr.2", dev_dependency = True)
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+# whisper.cpp v1.8.6 (MIT), with ggml inside it and miniaudio (public domain or MIT-0) in
+# examples/.
+_WHISPER_CPP_COMMIT = "23ee03506a91ac3d3f0071b40e66a430eebdfa1d"
+
+http_archive(
+    name = "whisper_cpp",
+    build_file = "//third_party:whisper_cpp.BUILD",
+    sha256 = "c8b0de473e9ec47a74bdf6104425c709261beeada8d6d7c1fec7432be701d032",
+    strip_prefix = "whisper.cpp-" + _WHISPER_CPP_COMMIT,
+    urls = ["https://github.com/ggml-org/whisper.cpp/archive/" + _WHISPER_CPP_COMMIT + ".tar.gz"],
+)
+
+# libsamplerate 0.2.2 (BSD-2-Clause).
+http_archive(
+    name = "libsamplerate",
+    build_file = "//third_party:libsamplerate.BUILD",
+    sha256 = "16e881487f184250deb4fcb60432d7556ab12cb58caea71ef23960aec6c0405a",
+    strip_prefix = "libsamplerate-0.2.2",
+    urls = ["https://github.com/libsndfile/libsamplerate/archive/refs/tags/0.2.2.tar.gz"],
+)
+
+# Whisper models in ggml format (MIT), from huggingface.co/ggerganov/whisper.cpp at a fixed
+# revision. Each is downloaded only when a target that needs it is built. The same list, with
+# sizes, is in src/models.cc for `stt fetch`; test/models_test.cc keeps the two in step.
+_MODELS_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
+
+_MODELS = {
+    "tiny.en": "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+    "base.en": "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
+    "small.en": "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
+    "large-v3-turbo": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+    "large-v3": "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+}
+
+[
+    http_file(
+        name = "stt_model_" + name.replace(".", "_").replace("-", "_"),
+        downloaded_file_path = "ggml-" + name + ".bin",
+        sha256 = sha256,
+        urls = ["https://huggingface.co/ggerganov/whisper.cpp/resolve/" + _MODELS_REVISION + "/ggml-" + name + ".bin"],
+    )
+    for name, sha256 in _MODELS.items()
+]

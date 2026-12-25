@@ -1,0 +1,3 @@
+/bazel-*
+/MODULE.bazel.lock.tmp
+.DS_Store

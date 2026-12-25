@@ -1,0 +1,31 @@
+# The pinned Whisper models as Bazel targets, for consumers that keep downloads inside Bazel:
+# `data = ["@stt//models:base.en"]`. A model is downloaded only when a target that names it is
+# built. Hashes and the source revision are in MODULE.bazel.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.bazel"])
+
+alias(
+    name = "tiny.en",
+    actual = "@stt_model_tiny_en//file",
+)
+
+alias(
+    name = "base.en",
+    actual = "@stt_model_base_en//file",
+)
+
+alias(
+    name = "small.en",
+    actual = "@stt_model_small_en//file",
+)
+
+alias(
+    name = "large-v3-turbo",
+    actual = "@stt_model_large_v3_turbo//file",
+)
+
+alias(
+    name = "large-v3",
+    actual = "@stt_model_large_v3//file",
+)

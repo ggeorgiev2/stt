@@ -1,0 +1,6 @@
+# Optimized by default: an unoptimized whisper.cpp is many times slower.
+build --compilation_mode=opt
+build --incompatible_strict_action_env
+test --test_output=errors
+# Model tests download a pinned model on first use; skip them with --config=nomodel.
+test:nomodel --test_tag_filters=-model

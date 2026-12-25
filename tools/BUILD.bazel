@@ -1,0 +1,6 @@
+exports_files([
+    "merge_archives.py",
+    "merge_archives_test.py",
+    "publish_release.sh",
+    "stt_static.bzl",
+])

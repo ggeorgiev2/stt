@@ -1,0 +1,218 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools:stt_static.bzl", "stt_static")
+
+_COPTS = [
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+]
+
+_MODEL_TEST_ENV = {
+    "STT_TEST_JFK_WAV": "$(rlocationpath @whisper_cpp//:samples/jfk.wav)",
+    "STT_TEST_MODEL": "$(rlocationpath //models:tiny.en)",
+}
+
+# The library. Its interface is include/stt/stt.h; whisper.cpp, libsamplerate, miniaudio and
+# nlohmann_json are implementation details and do not reach a caller's include path.
+cc_library(
+    name = "stt",
+    srcs = [
+        "src/audio.cc",
+        "src/check.cc",
+        "src/double_metaphone.cc",
+        "src/engines.cc",
+        "src/internal.h",
+        "src/models.cc",
+        "src/numbers.cc",
+        "src/output.cc",
+        "src/whisper_recognizer.cc",
+        "src/words.cc",
+    ],
+    hdrs = ["include/stt/stt.h"],
+    copts = _COPTS,
+    implementation_deps = [
+        ":miniaudio",
+        "@libsamplerate//:samplerate",
+        "@nlohmann_json//:json",
+        "@whisper_cpp//:whisper",
+    ],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+# For this repository's tests: the library plus its internal header.
+cc_library(
+    name = "stt_internal",
+    testonly = True,
+    hdrs = ["src/internal.h"],
+    copts = _COPTS,
+    includes = ["src"],
+    deps = [":stt"],
+)
+
+cc_library(
+    name = "miniaudio",
+    srcs = ["src/miniaudio_impl.c"],
+    copts = ["-w"],
+    deps = ["@whisper_cpp//:miniaudio"],
+)
+
+# whisper.cpp itself (whisper.h), for a project that also calls it directly. One program must
+# not link two builds of whisper.cpp, so such a project uses this one.
+alias(
+    name = "whisper_cpp",
+    actual = "@whisper_cpp//:whisper",
+    visibility = ["//visibility:public"],
+)
+
+# The command-line tool: `bazel run //:stt_cli -- help`, or copy bazel-bin/stt_cli anywhere.
+cc_binary(
+    name = "stt_cli",
+    srcs = ["app/main.cc"],
+    copts = _COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":stt",
+        "@nlohmann_json//:json",
+    ],
+)
+
+# One archive of //:stt and everything it links, for a prebuilt release tarball.
+stt_static(
+    name = "stt_static",
+    out = "libstt_static.a",
+    deps = [":stt"],
+)
+
+# Pack this host's //:stt_cli and //:stt as a GitHub Release tarball.
+#   bazel run -c opt //:publish_release
+#   bazel run -c opt //:publish_release -- --dry-run --tag v0.1.0
+sh_binary(
+    name = "publish_release",
+    srcs = ["//tools:publish_release.sh"],
+    data = [
+        ":stt_cli",
+        ":stt_static",
+        "include/stt/stt.h",
+        "MODULE.bazel",
+        "//models:BUILD.bazel",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# --- Tests that load no model ---
+
+cc_test(
+    name = "check_test",
+    size = "small",
+    srcs = ["test/check_test.cc"],
+    copts = _COPTS,
+    deps = [
+        ":stt_internal",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "double_metaphone_test",
+    size = "small",
+    srcs = ["test/double_metaphone_test.cc"],
+    copts = _COPTS,
+    data = ["test/double_metaphone_cases.tsv"],
+    deps = [
+        ":stt_internal",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "words_test",
+    size = "small",
+    srcs = ["test/words_test.cc"],
+    copts = _COPTS,
+    deps = [
+        ":stt_internal",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "audio_test",
+    size = "small",
+    srcs = ["test/audio_test.cc"],
+    copts = _COPTS,
+    data = [
+        "MODULE.bazel",
+        "@whisper_cpp//:samples/jfk.mp3",
+        "@whisper_cpp//:samples/jfk.wav",
+    ],
+    env = {
+        "STT_TEST_JFK_MP3": "$(rlocationpath @whisper_cpp//:samples/jfk.mp3)",
+        "STT_TEST_JFK_WAV": "$(rlocationpath @whisper_cpp//:samples/jfk.wav)",
+    },
+    deps = [
+        ":stt",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "models_test",
+    size = "small",
+    srcs = ["test/models_test.cc"],
+    copts = _COPTS,
+    data = ["MODULE.bazel"],
+    deps = [
+        ":stt_internal",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# --- Tests that transcribe a real clip with the pinned tiny.en model (78 MB, fetched once) ---
+
+cc_test(
+    name = "transcribe_test",
+    size = "medium",
+    srcs = ["test/transcribe_test.cc"],
+    copts = _COPTS,
+    data = [
+        "//models:tiny.en",
+        "@whisper_cpp//:samples/jfk.wav",
+    ],
+    env = _MODEL_TEST_ENV,
+    tags = ["model"],
+    deps = [
+        ":stt",
+        "@googletest//:gtest_main",
+    ],
+)
+
+sh_test(
+    name = "cli_test",
+    size = "medium",
+    srcs = ["test/cli_test.sh"],
+    data = [
+        ":stt_cli",
+        "//models:tiny.en",
+        "@whisper_cpp//:samples/jfk.wav",
+    ],
+    env = _MODEL_TEST_ENV,
+    tags = ["model"],
+)
+
+# Dry-run publish: tarball layout, checksum, standalone CLI, and a link against the prebuilt library.
+sh_test(
+    name = "publish_release_test",
+    size = "small",
+    srcs = ["test/publish_release_test.sh"],
+    data = [
+        ":publish_release",
+        ":stt_cli",
+        ":stt_static",
+        "include/stt/stt.h",
+        "//tools:merge_archives.py",
+        "//tools:merge_archives_test.py",
+    ],
+)

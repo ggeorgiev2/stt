@@ -1,0 +1,77 @@
+# Publishes a release when a version tag is pushed, and only then:
+#
+#   git tag -a v0.4.0 -m v0.4.0 && git push origin v0.4.0
+#
+# Every test runs on macOS and on Linux, and each packs its tarball. The release is made only
+# when both have passed, so it never holds one platform without the other.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: test and pack (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-15
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test
+        run: bazelisk test //...
+
+      # Packs the tarball and checks it: its layout, its programs, and a program linked against it.
+      - name: Pack
+        run: >
+          bazelisk run -c opt //:publish_release --
+          --dry-run
+          --tag "$GITHUB_REF_NAME"
+          --platform "${{ matrix.platform }}"
+          --out-dir "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/dist/*.tar.gz
+            ${{ runner.temp }}/dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      # A tag that has a release already is refused: other repositories pin its files by SHA-256.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum --check *.sha256
+          {
+            echo "Prebuilt stt ${GITHUB_REF_NAME} for macOS (arm64) and Linux (x86_64)."
+            echo
+            echo '```'
+            sha256sum *.tar.gz
+            echo '```'
+          } > ../notes.md
+          gh release create "$GITHUB_REF_NAME" *.tar.gz *.sha256 --verify-tag --title "$GITHUB_REF_NAME" --notes-file ../notes.md
