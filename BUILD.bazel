@@ -98,6 +98,7 @@ sh_binary(
         "include/stt/stt.h",
         "MODULE.bazel",
         "//models:BUILD.bazel",
+        "//tools:upload_missing.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -215,4 +216,12 @@ sh_test(
         "//tools:merge_archives.py",
         "//tools:merge_archives_test.py",
     ],
+)
+
+# Uploading a release: only what is missing is added.
+sh_test(
+    name = "upload_missing_test",
+    size = "small",
+    srcs = ["test/upload_missing_test.sh"],
+    data = ["//tools:upload_missing.sh"],
 )
