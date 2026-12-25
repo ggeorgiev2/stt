@@ -1,32 +1,74 @@
-# Publishes a release when a version tag is pushed, and only then:
+# Publishes a release when a version tag is pushed:
 #
-#   git tag -a v0.4.0 -m v0.4.0 && git push origin v0.4.0
+#   git tag -a v1.2.3 -m v1.2.3 && git push origin v1.2.3
 #
-# Every test runs on macOS and on Linux, and each packs its tarball. The release is made only
-# when both have passed, so it never holds one platform without the other.
+# Or publish this machine's package first, which pushes the tag too: README.md, "Publish a release".
+# Only what the release lacks is built, tested and added: a published package is never replaced. To
+# add a missing platform to an earlier tag, run it by hand:
+#
+#   gh workflow run release.yml -f tag=v1.2.3
 name: release
 
 on:
   push:
     tags: ["v[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing version tag whose release may lack a platform
+        required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
+  missing:
+    name: find what is missing
+    runs-on: ubuntu-24.04
+    outputs:
+      platforms: ${{ steps.find.outputs.platforms }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent
+          # A package published by hand arrives just after the tag, so a new tag waits for one a little.
+          for attempt in 1 2 3 4 5 6 7 8; do
+            published="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            [ "$GITHUB_EVENT_NAME" = push ] || break
+            case "$published" in *.tar.gz.sha256*) break ;; esac
+            sleep 15
+          done
+          platforms="$(jq -cn --arg published "$published" --arg tag "$TAG" '
+            [{platform: "darwin-arm64", runner: "macos-15"},
+             {platform: "linux-x86_64", runner: "ubuntu-24.04"}]
+            | map(select("stt-\($tag)-\(.platform).tar.gz" as $package
+                         | ($published | split("\n")
+                            | (index([$package]) and index([$package + ".sha256"]))) | not))')"
+          echo "to build: $platforms"
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+
   build:
     name: test and pack (${{ matrix.platform }})
+    needs: missing
+    if: needs.missing.outputs.platforms != '[]'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       matrix:
-        include:
-          - platform: darwin-arm64
-            runner: macos-15
-          - platform: linux-x86_64
-            runner: ubuntu-24.04
+        include: ${{ fromJSON(needs.missing.outputs.platforms) }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
 
       - name: Test
         run: bazelisk test //...
@@ -36,7 +78,7 @@ jobs:
         run: >
           bazelisk run -c opt //:publish_release --
           --dry-run
-          --tag "$GITHUB_REF_NAME"
+          --tag "$TAG"
           --platform "${{ matrix.platform }}"
           --out-dir "$RUNNER_TEMP/dist"
 
@@ -48,30 +90,23 @@ jobs:
             ${{ runner.temp }}/dist/*.tar.gz.sha256
           if-no-files-found: error
 
+  # Runs only when every platform that was missing has passed.
   publish:
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      # A tag that has a release already is refused: other repositories pin its files by SHA-256.
-      - name: Publish
+      - name: Add to the release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          cd dist
-          sha256sum --check *.sha256
-          {
-            echo "Prebuilt stt ${GITHUB_REF_NAME} for macOS (arm64) and Linux (x86_64)."
-            echo
-            echo '```'
-            sha256sum *.tar.gz
-            echo '```'
-          } > ../notes.md
-          gh release create "$GITHUB_REF_NAME" *.tar.gz *.sha256 --verify-tag --title "$GITHUB_REF_NAME" --notes-file ../notes.md
+          (cd dist && sha256sum --check *.sha256)
+          tools/upload_missing.sh "$GITHUB_REPOSITORY" "$TAG" dist/*.tar.gz

@@ -16,13 +16,14 @@ publish_release: pack this host's stt as a GitHub Release tarball.
   bazel run -c opt //:publish_release
   bazel run -c opt //:publish_release -- --dry-run [--tag TAG] [--out-dir DIR]
 
-  The release tag is the single tag on git HEAD. Tag that commit and push the tag first.
+  The release tag is the single tag on git HEAD. Tag that commit; a tag that is not on
+  the remote yet is pushed once the package is ready, just before the upload.
   --tag is accepted only with --dry-run, for a packaging check that has no git tree.
 
   --platform NAME      darwin-arm64, darwin-x86_64, linux-x86_64 or linux-arm64
   --out-dir DIR        where to write the tarball (default: a new temp directory)
   --dry-run            write and verify the tarball; do not call gh or touch GitHub
-  --remote NAME        git remote that must already have the tag (default origin)
+  --remote NAME        git remote the tag is on, or is pushed to (default origin)
   --repo OWNER/NAME    GitHub repository (default ggeorgiev2/stt)
 EOF
 }
@@ -170,7 +171,7 @@ detect_head_tag() {
     local workspace tags count tag
     workspace="$(git_workspace)"
     git -C "$workspace" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-        || fail "no git repository at $workspace; tag HEAD and push the tag first"
+        || fail "no git repository at $workspace; tag HEAD first"
     tags="$(git -C "$workspace" tag --points-at HEAD)"
     count=0
     tag=""
@@ -179,7 +180,7 @@ detect_head_tag() {
         tag="$(printf '%s\n' "$tags" | head -n 1)"
     fi
     if [ "$count" -eq 0 ]; then
-        fail "HEAD has no tag; tag this commit and push the tag first"
+        fail "HEAD has no tag; tag this commit first"
     fi
     if [ "$count" -gt 1 ]; then
         fail "HEAD has multiple tags ($(printf '%s' "$tags" | tr '\n' ' ')); keep exactly one tag on HEAD"
@@ -187,7 +188,7 @@ detect_head_tag() {
     # Confirm describe agrees that this is an exact tag on HEAD.
     local described
     described="$(git -C "$workspace" describe --tags --exact-match HEAD 2>/dev/null)" \
-        || fail "HEAD has no tag; tag this commit and push the tag first"
+        || fail "HEAD has no tag; tag this commit first"
     [ "$described" = "$tag" ] || fail "HEAD tag \"$tag\" does not match git describe \"$described\""
     echo "$tag"
 }
@@ -201,7 +202,7 @@ verify_clean_work_tree() {
     fi
 }
 
-# Remote tag must exist and resolve to the same commit as HEAD.
+# A tag on the remote must resolve to the same commit as HEAD. Returns 1 when it is not there yet.
 # Annotated tags are compared by the peeled refs/tags/TAG^{} SHA.
 verify_remote_tag() {
     local tag="$1"
@@ -209,10 +210,9 @@ verify_remote_tag() {
     local workspace head_sha remote_out peeled plain remote_sha
     workspace="$(git_workspace)"
     head_sha="$(git -C "$workspace" rev-parse HEAD)"
-    remote_out="$(git -C "$workspace" ls-remote --tags "$remote" "refs/tags/${tag}" "refs/tags/${tag}^{}" || true)"
-    if [ -z "$remote_out" ]; then
-        fail "tag $tag is not on remote $remote; push the tag first"
-    fi
+    remote_out="$(git -C "$workspace" ls-remote --tags "$remote" "refs/tags/${tag}" "refs/tags/${tag}^{}")" \
+        || fail "cannot read the tags of remote $remote"
+    [ -n "$remote_out" ] || return 1
     peeled="$(printf '%s\n' "$remote_out" | awk -v ref="refs/tags/${tag}^{}" '$2 == ref { print $1; exit }')"
     plain="$(printf '%s\n' "$remote_out" | awk -v ref="refs/tags/${tag}" '$2 == ref { print $1; exit }')"
     if [ -n "$peeled" ]; then
@@ -220,7 +220,7 @@ verify_remote_tag() {
     else
         remote_sha="$plain"
     fi
-    [ -n "$remote_sha" ] || fail "tag $tag is not on remote $remote; push the tag first"
+    [ -n "$remote_sha" ] || fail "cannot read tag $tag on remote $remote"
     if [ "$remote_sha" != "$head_sha" ]; then
         fail "tag $tag on $remote is $remote_sha, but HEAD is $head_sha"
     fi
@@ -256,6 +256,7 @@ platform=""
 out_dir=""
 dry_run=0
 remote="origin"
+push_tag=0
 repo="ggeorgiev2/stt"
 tag_from_flag=0
 
@@ -339,7 +340,7 @@ else
     tag="$(detect_head_tag)"
     valid_tag "$tag" || fail "tag \"$tag\" is empty or not a clean git tag"
     verify_clean_work_tree
-    verify_remote_tag "$tag" "$remote"
+    verify_remote_tag "$tag" "$remote" || push_tag=1
 fi
 
 if [ -z "$platform" ]; then
@@ -642,6 +643,7 @@ print_snippet
 
 if [ "$dry_run" = 1 ]; then
     echo
+    [ "$push_tag" = 0 ] || echo "tag $tag is not on $remote yet; publishing pushes it"
     echo "dry-run: GitHub was not touched"
     exit 0
 fi
@@ -653,11 +655,13 @@ gh auth status >/dev/null 2>&1 || fail "gh is not authenticated; run gh auth log
 
 cd "$(git_workspace)"
 
-if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-    gh release upload "$tag" "$tarball" "$checksum_file" --repo "$repo" --clobber
-else
-    gh release create "$tag" "$tarball" "$checksum_file" --repo "$repo" --title "$tag" --notes "Prebuilt stt ${tag} for ${platform}."
-fi
+upload_missing="$(find_file tools/upload_missing.sh)" || fail "cannot find tools/upload_missing.sh"
+# Pushed only now: the tag starts the release workflow, which builds the platforms that the release
+# still lacks a moment later.
+[ "$push_tag" = 0 ] || git push "$remote" "refs/tags/$tag"
+bash "$upload_missing" "$repo" "$tag" "$tarball"
+# A package published before stays, so its checksum is the one to pin.
+sha="$(gh release download "$tag" --repo "$repo" --pattern "$asset.sha256" --output - | awk '{print $1}')"
 
 release_url="$(gh release view "$tag" --repo "$repo" --json url -q .url)"
 asset_url="https://github.com/${repo}/releases/download/${tag}/${asset}"

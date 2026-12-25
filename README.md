@@ -26,32 +26,25 @@ runs only the tests that need no model.
 
 ## Publish a release
 
-Push a version tag. `.github/workflows/release.yml` runs every test on macOS (arm64) and Linux
-(x86_64), packs a tarball on each, and publishes the release when both have passed:
+Tag the commit, then test and publish this machine's package. That pushes the tag too:
 
 ```bash
-git tag -a v0.2.0 -m v0.2.0
-git push origin v0.2.0
+git tag -a v1.2.3 -m v1.2.3
+bazel test //... && bazel run -c opt //:publish_release
 ```
 
-A tag that already has a release is refused.
-
-### By hand
-
-One host packs its own platform. Tag the commit, push the tag, then run the same command on
-each machine that should attach a tarball (macOS and Linux) so they land on the same GitHub
-Release:
+The tag starts `.github/workflows/release.yml`, which builds, tests and adds the platforms the
+release still lacks (macOS arm64, Linux x86_64). Pushing only the tag makes GitHub build both. A
+published package is never replaced. To add a missing platform to an earlier tag:
 
 ```bash
-git tag -a v0.1.0 -m v0.1.0
-git push origin v0.1.0
-bazel run -c opt //:publish_release
+gh workflow run release.yml -f tag=v0.2.0
 ```
 
-The tag is the single tag on `HEAD`. The working tree must be clean, and `origin` must already
-have that tag pointing at `HEAD`. That builds `//:stt_cli` and `//:stt`, writes
-`stt-v0.1.0-<os>-<arch>.tar.gz` and its `.sha256`, and creates the release or replaces that
-platform's assets. The tarball is a prebuilt Bazel repository: `bin/stt_cli`,
+The tag is the single tag on `HEAD`. The working tree must be clean, and if `origin` has that
+tag it must point at `HEAD`. The command builds `//:stt_cli` and `//:stt`, writes
+`stt-v0.1.0-<os>-<arch>.tar.gz` and its `.sha256`, and creates the release, or adds
+to it when it lacks this platform. The tarball is a prebuilt Bazel repository: `bin/stt_cli`,
 `include/stt/stt.h`, `lib/libstt.a`, and a `BUILD.bazel` with `//:stt` and `//:stt_cli`.
 `--dry-run` writes the files and prints the `http_archive` snippet without calling `gh`.
 `--out-dir DIR` chooses where the files go. `--dry-run --tag v0.1.0` packs without reading git,

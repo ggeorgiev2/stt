@@ -189,9 +189,14 @@ expect_ok() {
 # HEAD has no tag.
 expect_fail no_tag "HEAD has no tag" --dry-run --out-dir "$TEST_TMPDIR/git-out-no-tag"
 
-# Tag exists locally on HEAD but is not on origin.
+# Tag exists locally on HEAD but is not on origin: a dry run says so and does not push it.
 git -C "$work" tag v0.1.0
-expect_fail unpushed "not on remote" --dry-run --out-dir "$TEST_TMPDIR/git-out-unpushed"
+expect_ok unpushed --dry-run --out-dir "$TEST_TMPDIR/git-out-unpushed"
+grep -q "publishing pushes it" "$TEST_TMPDIR/unpushed.log" || fail "unpushed: the tag is not mentioned"
+[ -z "$(git -C "$work" ls-remote --tags origin)" ] || fail "unpushed: a dry run pushed the tag"
+
+# A remote that cannot be read is an error, not a missing tag.
+expect_fail unreachable "cannot read the tags" --dry-run --remote nowhere --out-dir "$TEST_TMPDIR/git-out-nowhere"
 
 # Tag on origin points at a different commit than HEAD.
 git -C "$work" push origin v0.1.0 >/dev/null 2>&1
@@ -217,6 +222,31 @@ git -C "$work" tag -a v0.2.0 -m v0.2.0
 git -C "$work" push origin v0.2.0 >/dev/null 2>&1
 expect_ok annotated --dry-run --out-dir "$TEST_TMPDIR/git-out-annotated"
 grep -q "stt-v0.2.0-" "$TEST_TMPDIR/annotated.log" || fail "annotated: missing asset name"
+
+# A real publish with a tag that is not on origin pushes the tag, then uploads. gh is a stand-in
+# that keeps the release in a directory and wants the tag there before the release.
+git -C "$work" push origin :refs/tags/v0.2.0 >/dev/null 2>&1
+mkdir -p "$TEST_TMPDIR/bin"
+cat > "$TEST_TMPDIR/bin/gh" <<'GH'
+#!/bin/bash
+set -euo pipefail
+[ "$1" = release ] || exit 0
+case "$2" in
+    view)
+        [ -d "$RELEASE" ] || exit 1
+        case "$*" in *assets*) ls "$RELEASE" ;; *) echo "https://example.invalid/release" ;; esac ;;
+    create)
+        [ -n "$(git ls-remote --tags "$ORIGIN" "refs/tags/$3")" ] || exit 1
+        mkdir "$RELEASE" ;;
+    upload) cp "$4" "$RELEASE/" ;;
+    download) cat "$RELEASE"/*.sha256 ;;
+esac
+GH
+chmod +x "$TEST_TMPDIR/bin/gh"
+status="$(PATH="$TEST_TMPDIR/bin:$PATH" RELEASE="$TEST_TMPDIR/release" ORIGIN="$origin" \
+    run_publish real --out-dir "$TEST_TMPDIR/git-out-real")"
+[ "$status" = 0 ] || fail "real: $(cat "$TEST_TMPDIR/real.log")"
+[ "$(ls "$TEST_TMPDIR/release" | wc -l)" -eq 2 ] || fail "real: package or checksum not uploaded"
 
 # --tag is rejected on a real publish.
 expect_fail tag_without_dry_run "--tag is only allowed with --dry-run" --tag v0.2.0
