@@ -205,7 +205,7 @@ about a second early.
 
 ## Licences
 
-stt itself has no licence file yet.
+stt itself is under the MIT licence (`LICENSE`).
 
 | Pulled in | Version | Licence | Used for |
 | --- | --- | --- | --- |
